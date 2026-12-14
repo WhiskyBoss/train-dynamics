@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>列車動力學模擬 Train Dynamics</title>
+<style>
+:root{--bg:#0d1420;--card:#16202f;--card2:#1b293c;--ink:#eaf1f8;--mut:#9db2c8;--acc:#ffb020;--acc2:#37c8d9;--bad:#ff6b6b;--ok:#4ade80;--line:#2a3c55}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC",sans-serif;line-height:1.55}
+header{padding:22px 16px 8px;max-width:1180px;margin:auto}
+h1{margin:0;font-size:clamp(24px,5vw,38px);letter-spacing:.02em}h1 .en{color:var(--acc);font-size:.55em;display:block;letter-spacing:.14em;text-transform:uppercase}
+.sub{color:var(--mut);max-width:820px}
+main{max-width:1180px;margin:auto;padding:10px 16px 30px;display:grid;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+.card h2{margin:0 0 10px;font-size:18px}.card h2 span{color:var(--acc)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px 18px}
+.ctl label{display:flex;justify-content:space-between;font-size:14px;color:var(--mut)}
+.ctl label b{color:var(--ink);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc);height:28px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.kpi{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:12px}
+.kpi .t{font-size:13px;color:var(--mut)}.kpi .v{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums}.kpi .u{font-size:13px;color:var(--mut)}
+canvas{width:100%;height:auto;display:block;background:#0a101a;border:1px solid var(--line);border-radius:10px}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+button{background:var(--card2);color:var(--ink);border:1px solid var(--line);border-radius:999px;padding:8px 16px;font-size:15px;cursor:pointer}
+button:hover,button.on{border-color:var(--acc);color:var(--acc)}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:14px}
+th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:right}th:first-child,td:first-child{text-align:left}
+th{color:var(--mut);font-weight:600}
+.note{color:var(--mut);font-size:14px}.formula{background:#0a101a;border:1px solid var(--line);border-radius:10px;padding:10px 14px;font-family:ui-monospace,monospace;font-size:14px;overflow-x:auto;white-space:nowrap}
+footer{max-width:1180px;margin:auto;padding:0 16px 34px;color:var(--mut);font-size:13px}
+.warn{color:var(--bad);font-weight:700}
+@media(max-width:560px){.kpi .v{font-size:20px}}
+</style>
+</head>
+<body>
+<header>
+<h1><span class="en">Train Dynamics</span>列車動力學模擬</h1>
+<p class="sub">Davis 行車阻力、牽引特性曲線（恆轉矩／恆功率／黏著上限）、坡度與曲線阻力、煞車距離數值積分，以及再生煞車能量回收——全部以真實方程式即時計算。</p>
+</header>
+<main>
+<section class="card">
+<h2><span>01</span> 列車與路線參數</h2>
+<div class="btns" id="presets">
+<button data-preset="emu">通勤電聯車</button>
+<button data-preset="hsr">高速列車 300 km/h</button>
+<button data-preset="freight">貨運列車</button>
+<button data-preset="metro">捷運</button>
+</div>
+<div class="grid" id="controls"></div>
+<p class="note">Davis 係數 a、b、c 為每噸比阻力（N/t、N/t per m/s、N/t per (m/s)²）：a 為機械摩擦、b 為滾動／軸承、c 為空氣阻力。曲線半徑填 0 表示直線。</p>
+</section>
+
+<section class="card">
+<h2><span>02</span> 關鍵結果</h2>
+<div class="kpis" id="kpis"></div>
+<p class="note" id="verdict"></p>
+</section>
+
+<section class="card">
+<h2><span>03</span> 牽引力—阻力特性曲線</h2>
+<canvas id="chartTraction" width="1040" height="430"></canvas>
+<p class="note">橘線為可用牽引力：低速受馬達恆轉矩與輪軌黏著（μ·m<sub>adh</sub>·g）限制，高速受功率 F=P/v 限制。青線為 Davis 阻力＋坡度＋曲線阻力；兩線交點即平衡最高速度。虛線為煞車力需求。</p>
+</section>
+
+<section class="card">
+<h2><span>04</span> 煞車距離與再生回收（依初速）</h2>
+<canvas id="chartBrake" width="1040" height="430"></canvas>
+<p class="note">煞車距離以速度域積分 s=∫ v/a(v) dv 求得，a(v) 含煞車力、行車阻力與坡度；再生煞車受功率上限與低速淡出限制，其餘由摩擦煞車補足。</p>
+<div style="overflow-x:auto"><table id="brakeTable"></table></div>
+</section>
+
+<section class="card">
+<h2><span>05</span> 加速模擬（RK4 時間積分）</h2>
+<div class="btns"><button id="playBtn">▶ 播放加速過程</button></div>
+<canvas id="chartRun" width="1040" height="360"></canvas>
+<p class="note" id="runInfo"></p>
+</section>
+
+<section class="card">
+<h2><span>06</span> 模型方程式</h2>
+<div class="formula">R(v) = m<sub>t</sub>·(a + b·v + c·v²)　　F<sub>trac</sub>(v) = min(F₀, P/v, μ·m<sub>adh</sub>·g)</div>
+<div class="formula">m(1+λ)·dv/dt = F<sub>trac</sub> − R(v) − m·g·i − F<sub>curve</sub>　　F<sub>curve</sub> ≈ m<sub>t</sub>·650/R<sub>curve</sub> (N)</div>
+<div class="formula">s<sub>brake</sub> = ∫₀^v⁰ v/a(v) dv　　E<sub>regen</sub> = η·∫ F<sub>regen</sub>(v)·v/a(v) dv</div>
+<p class="note">λ 為旋轉質量係數（車輪、齒輪、馬達轉子的等效慣量，典型 0.04–0.10）。再生煞車力 F<sub>regen</sub>=min(F<sub>brake</sub>, P<sub>regen</sub>/v) 並於 5 km/h 以下線性淡出至停車（摩擦煞車接手保持靜止）。坡度 i 以千分比計，上坡為正、增加阻力並縮短煞車距離；下坡則相反。</p>
+</section>
+</main>
+<footer>
+<p>免責聲明：本網站為非營利教育用途之教學模型，所有數值均為近似示意（Davis 係數、曲線阻力 650/R、黏著與再生效率等皆為經驗近似），不代表任何實際列車性能，亦不可作為行車安全、煞車距離或工程設計之依據。實際煞車距離受黏著、載重、天候與設備狀態影響，須以營運單位規範為準。</p>
+</footer>
+<script>
+"use strict";
+var G=9.81;
+var DEFAULTS={massT:420,adhFrac:0.55,powerMW:8,f0kN:340,mu:0.15,davisA:14,davisB:0.18,davisC:0.022,
+  grade:0,curveR:0,lambda:0.06,brakeDecel:0.9,regenMW:6,regenEff:0.85,v0kmh:200,targetKmh:300};
+var PRESETS={
+ emu:{massT:320,adhFrac:0.5,powerMW:4.8,f0kN:300,mu:0.15,davisA:16,davisB:0.22,davisC:0.028,grade:0,curveR:0,lambda:0.07,brakeDecel:0.95,regenMW:3.6,regenEff:0.82,v0kmh:120,targetKmh:130},
+ hsr:{massT:420,adhFrac:0.55,powerMW:8,f0kN:340,mu:0.15,davisA:14,davisB:0.18,davisC:0.022,grade:0,curveR:0,lambda:0.06,brakeDecel:0.9,regenMW:6,regenEff:0.85,v0kmh:300,targetKmh:300},
+ freight:{massT:2400,adhFrac:0.08,powerMW:4.4,f0kN:520,mu:0.25,davisA:18,davisB:0.12,davisC:0.006,grade:5,curveR:800,lambda:0.04,brakeDecel:0.45,regenMW:0,regenEff:0.8,v0kmh:90,targetKmh:100},
+ metro:{massT:240,adhFrac:0.67,powerMW:3.2,f0kN:320,mu:0.16,davisA:18,davisB:0.25,davisC:0.03,grade:0,curveR:600,lambda:0.08,brakeDecel:1.05,regenMW:2.6,regenEff:0.8,v0kmh:80,targetKmh:90}
+};
+function merge(p){var o={},k;for(k in DEFAULTS)o[k]=DEFAULTS[k];if(p)for(k in p)o[k]=p[k];return o;}
+function davisResistance(v,p){p=merge(p);return p.massT*(p.davisA+p.davisB*v+p.davisC*v*v);} // N, v in m/s
+function gradeForce(p){p=merge(p);return p.massT*1000*G*p.grade/1000;}
+function curveForce(p){p=merge(p);return p.curveR>0?p.massT*650/p.curveR:0;}
+function adhesionLimit(p){p=merge(p);return p.mu*p.adhFrac*p.massT*1000*G;}
+function tractionForce(v,p){p=merge(p);
+  var fPower=v>0.5?p.powerMW*1e6/v:Infinity;
+  return Math.min(p.f0kN*1000,fPower,adhesionLimit(p));}
+function totalResistance(v,p){return davisResistance(v,p)+gradeForce(p)+curveForce(p);}
+function accel(v,p){p=merge(p);var me=p.massT*1000*(1+p.lambda);
+  return (tractionForce(v,p)-totalResistance(v,p))/me;}
+function equilibriumSpeed(p){p=merge(p); // m/s, bisection on F_trac-R
+  var lo=0,hi=140; if(accel(0,p)<=0)return 0;
+  if(accel(hi,p)>0)return hi;
+  for(var i=0;i<80;i++){var mid=(lo+hi)/2; if(accel(mid,p)>0)lo=mid;else hi=mid;}
+  return (lo+hi)/2;}
+function brakeForce(p){p=merge(p); // demanded service brake force, adhesion capped
+  return Math.min(p.massT*1000*p.brakeDecel,adhesionLimit(p)*1.6);}
+function regenForce(v,p){p=merge(p);
+  if(p.regenMW<=0||v<=0)return 0;
+  var fade=Math.min(1,v/(5/3.6)); // fade out below 5 km/h
+  return Math.min(brakeForce(p),p.regenMW*1e6/Math.max(v,1))*fade;}
+function brakeDecelAt(v,p){p=merge(p);var me=p.massT*1000*(1+p.lambda);
+  return (brakeForce(p)+totalResistance(v,p))/me;} // positive = decelerating
+function braking(v0,p){p=merge(p); // v0 m/s; velocity-domain integration
+  var N=4000,dist=0,time=0,eRegen=0,eFriction=0;
+  var dv=v0/N;
+  function integrand(v){
+    var a=brakeDecelAt(v,p);
+    if(a<=1e-6)return null;
+    var fr=regenForce(v,p);
+    return {d:v/a,t:1/a,er:p.regenEff*fr*v/a,ef:(brakeForce(p)-fr)*v/a};
+  }
+  for(var i=0;i<=N;i++){
+    var v=i*dv, f=integrand(v);
+    if(!f)return {distance:Infinity,time:Infinity,regenKwh:0,frictionKwh:0,kineticKwh:kineticKwh(v0,p),stoppable:false};
+    var w=(i===0||i===N)?0.5:1;
+    dist+=w*f.d*dv; time+=w*f.t*dv; eRegen+=w*f.er*dv; eFriction+=w*f.ef*dv;
+  }
+  return {distance:dist,time:time,regenKwh:eRegen/3.6e6,frictionKwh:eFriction/3.6e6,
+    kineticKwh:kineticKwh(v0,p),stoppable:true};
+}
+function kineticKwh(v,p){p=merge(p);return 0.5*p.massT*1000*(1+p.lambda)*v*v/3.6e6;}
+function brakingDistanceConst(v,a){return v*v/(2*a);}
+function simulateRun(p){p=merge(p); // RK4 accel from rest to target or 900 s
+  var target=p.targetKmh/3.6,dt=0.05,t=0,v=0,x=0,pts=[[0,0,0]],t100=null;
+  function f(vv){return accel(Math.max(vv,0),p);}
+  while(t<900&&v<target-0.01){
+    var k1=f(v),k2=f(v+dt/2*k1),k3=f(v+dt/2*k2),k4=f(v+dt*k3);
+    var dv=dt/6*(k1+2*k2+2*k3+k4);
+    if(dv<=0&&v>1)break;
+    x+=v*dt+0.5*dv*dt; v+=dv; t+=dt;
+    if(t100===null&&v>=100/3.6)t100=t;
+    if(pts.length===0||t-pts[pts.length-1][0]>=1)pts.push([t,v*3.6,x]);
+  }
+  pts.push([t,v*3.6,x]);
+  return {points:pts,time:t,distance:x,finalKmh:v*3.6,t100:t100,reached:v>=target-0.5};
+}
+window.__app={DEFAULTS:DEFAULTS,PRESETS:PRESETS,davisResistance:davisResistance,gradeForce:gradeForce,
+ curveForce:curveForce,adhesionLimit:adhesionLimit,tractionForce:tractionForce,totalResistance:totalResistance,
+ accel:accel,equilibriumSpeed:equilibriumSpeed,brakeForce:brakeForce,regenForce:regenForce,
+ brakeDecelAt:brakeDecelAt,braking:braking,kineticKwh:kineticKwh,brakingDistanceConst:brakingDistanceConst,
+ simulateRun:simulateRun};
+
+/* ---------- UI ---------- */
+var CTLS=[
+ ["massT","列車質量",60,4000,10," t"],["adhFrac","動軸質量比",0.05,1,0.01,""],
+ ["powerMW","牽引功率",0.5,16,0.1," MW"],["f0kN","最大牽引力 F₀",50,800,5," kN"],
+ ["mu","黏著係數 μ",0.03,0.4,0.01,""],["davisA","Davis a",0,40,0.5," N/t"],
+ ["davisB","Davis b",0,1,0.01,""],["davisC","Davis c",0,0.08,0.001,""],
+ ["grade","坡度",-30,30,0.5," ‰"],["curveR","曲線半徑（0=直線）",0,5000,50," m"],
+ ["lambda","旋轉質量係數 λ",0,0.15,0.01,""],["brakeDecel","煞車減速度需求",0.2,1.4,0.05," m/s²"],
+ ["regenMW","再生煞車功率上限",0,14,0.1," MW"],["regenEff","再生回收效率 η",0.4,0.95,0.01,""],
+ ["v0kmh","煞車初速",20,360,5," km/h"],["targetKmh","加速目標速度",40,360,5," km/h"]];
+var state=merge(null);
+var ctlBox=document.getElementById("controls");
+CTLS.forEach(function(c){
+  var d=document.createElement("div");d.className="ctl";
+  d.innerHTML='<label>'+c[1]+'<b id="val-'+c[0]+'"></b></label>'+
+   '<input type="range" id="in-'+c[0]+'" min="'+c[2]+'" max="'+c[3]+'" step="'+c[4]+'">';
+  ctlBox.appendChild(d);
+  d.querySelector("input").addEventListener("input",function(e){state[c[0]]=parseFloat(e.target.value);render();});
+});
+function fmt(x,d){return isFinite(x)?x.toFixed(d===undefined?0:d):"∞";}
+function syncControls(){CTLS.forEach(function(c){
+  var inp=document.getElementById("in-"+c[0]); if(inp)inp.value=state[c[0]];
+  var lab=document.getElementById("val-"+c[0]);
+  if(lab)lab.textContent=(Math.round(state[c[0]]*1000)/1000)+c[5];});}
+function ctxOf(id){var cv=document.getElementById(id);if(!cv)return null;
+  try{return cv.getContext("2d");}catch(e){return null;}}
+function axes(ctx,W,H,xmax,ymax,xlab,ylab){
+  var L=64,R=14,T=14,B=42;ctx.clearRect(0,0,W,H);
+  ctx.strokeStyle="#2a3c55";ctx.fillStyle="#9db2c8";ctx.font="13px system-ui";ctx.lineWidth=1;
+  for(var i=0;i<=5;i++){var x=L+(W-L-R)*i/5,y=T+(H-T-B)*i/5;
+    ctx.beginPath();ctx.moveTo(x,T);ctx.lineTo(x,H-B);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(L,y);ctx.lineTo(W-R,y);ctx.stroke();
+    ctx.textAlign="center";ctx.fillText(fmt(xmax*i/5),x,H-B+20);
+    ctx.textAlign="right";ctx.fillText(fmt(ymax*(5-i)/5),L-6,y+4);}
+  ctx.textAlign="center";ctx.fillText(xlab,(L+W-R)/2,H-4);
+  ctx.save();ctx.translate(16,(T+H-B)/2);ctx.rotate(-Math.PI/2);ctx.fillText(ylab,0,0);ctx.restore();
+  return {x:function(v){return L+(W-L-R)*v/xmax;},y:function(v){return T+(H-T-B)*(1-v/ymax);}};
+}
+function line(ctx,pts,ax,color,dash){ctx.strokeStyle=color;ctx.lineWidth=2.5;ctx.setLineDash(dash||[]);
+  ctx.beginPath();pts.forEach(function(p,i){var X=ax.x(p[0]),Y=ax.y(p[1]);
+  if(i===0)ctx.moveTo(X,Y);else ctx.lineTo(X,Y);});ctx.stroke();ctx.setLineDash([]);}
+function legend(ctx,items){ctx.font="14px system-ui";ctx.textAlign="left";
+  items.forEach(function(it,i){ctx.strokeStyle=it[1];ctx.lineWidth=3;
+  ctx.beginPath();ctx.moveTo(76,30+i*20);ctx.lineTo(104,30+i*20);ctx.stroke();
+  ctx.fillStyle="#eaf1f8";ctx.fillText(it[0],110,35+i*20);});}
+var animId=null;
+function render(){
+  syncControls();
+  var vEq=equilibriumSpeed(state), bk=braking(state.v0kmh/3.6,state), run=simulateRun(state);
+  var regenShare=bk.kineticKwh>0?100*bk.regenKwh/bk.kineticKwh:0;
+  var kpis=[
+   ["平衡最高速度",fmt(vEq*3.6),"km/h"],["0–100 km/h 加速",run.t100?fmt(run.t100,1):"—","s"],
+   ["煞車距離（"+state.v0kmh+" km/h）",fmt(bk.distance),"m"],["煞車時間",fmt(bk.time,1),"s"],
+   ["再生回收電量",fmt(bk.regenKwh,1),"kWh"],["回收占動能",fmt(regenShare,1),"%"],
+   ["黏著上限牽引力",fmt(adhesionLimit(state)/1000),"kN"],
+   ["阻力 @ 目標速",fmt(totalResistance(state.targetKmh/3.6,state)/1000,1),"kN"]];
+  document.getElementById("kpis").innerHTML=kpis.map(function(k){
+    return '<div class="kpi"><div class="t">'+k[0]+'</div><div class="v">'+k[1]+' <span class="u">'+k[2]+'</span></div></div>';}).join("");
+  var verdict=document.getElementById("verdict");
+  if(!bk.stoppable)verdict.innerHTML='<span class="warn">警告：</span>目前坡度與煞車力下減速度不足，列車無法在此坡度停下（煞車距離趨近無限）。';
+  else if(vEq*3.6<state.targetKmh-1)verdict.textContent="注意：牽引力與阻力交點低於目標速度，列車在此坡度／曲線下無法達到目標速度。";
+  else verdict.textContent="牽引力在目標速度仍高於總阻力，列車可維持目標速度並留有加速餘裕。";
+  document.getElementById("runInfo").textContent="由靜止加速至 "+fmt(run.finalKmh)+" km/h 需 "+fmt(run.time,1)+
+    " s、行駛 "+fmt(run.distance/1000,2)+" km"+(run.reached?"。":"（未達目標速度，動力不足或已達平衡速度）。");
+  /* traction chart */
+  var ctx=ctxOf("chartTraction");
+  if(ctx){var xmax=Math.max(160,state.targetKmh*1.15),ymax=0,ft=[],fr=[];
+    for(var kmh=0;kmh<=xmax;kmh+=xmax/160){var v=kmh/3.6;
+      ft.push([kmh,tractionForce(v,state)/1000]);fr.push([kmh,Math.max(totalResistance(v,state),0)/1000]);
+      ymax=Math.max(ymax,ft[ft.length-1][1],fr[fr.length-1][1]);}
+    ymax*=1.12;var ax=axes(ctx,1040,430,xmax,ymax,"速度 (km/h)","力 (kN)");
+    line(ctx,ft,ax,"#ffb020");line(ctx,fr,ax,"#37c8d9");
+    line(ctx,[[0,brakeForce(state)/1000],[xmax,brakeForce(state)/1000]],ax,"#ff6b6b",[6,5]);
+    ctx.fillStyle="#4ade80";ctx.beginPath();
+    ctx.arc(ax.x(Math.min(vEq*3.6,xmax)),ax.y(tractionForce(vEq,state)/1000),6,0,7);ctx.fill();
+    legend(ctx,[["可用牽引力","#ffb020"],["總阻力（Davis+坡度+曲線）","#37c8d9"],["煞車力需求","#ff6b6b"]]);}
+  /* brake chart + table */
+  var speeds=[40,80,120,160,200,240,280,320,360],rows=[],bd=[],er=[];
+  speeds.forEach(function(s){var b=braking(s/3.6,state);
+    bd.push([s,isFinite(b.distance)?b.distance:0]);er.push([s,b.regenKwh]);
+    rows.push("<tr><td>"+s+"</td><td>"+fmt(b.distance)+"</td><td>"+fmt(b.time,1)+"</td><td>"+
+      fmt(b.kineticKwh,1)+"</td><td>"+fmt(b.regenKwh,1)+"</td><td>"+fmt(b.frictionKwh,1)+"</td></tr>");});
+  document.getElementById("brakeTable").innerHTML=
+   "<tr><th>初速 km/h</th><th>煞車距離 m</th><th>時間 s</th><th>動能 kWh</th><th>再生回收 kWh</th><th>摩擦耗散 kWh</th></tr>"+rows.join("");
+  ctx=ctxOf("chartBrake");
+  if(ctx){var dmax=Math.max.apply(null,bd.map(function(p){return p[1];}))||1;
+    var ax2=axes(ctx,1040,430,360,dmax*1.1,"煞車初速 (km/h)","煞車距離 (m)");
+    line(ctx,bd,ax2,"#ffb020");
+    bd.forEach(function(p){ctx.fillStyle="#ffb020";ctx.beginPath();ctx.arc(ax2.x(p[0]),ax2.y(p[1]),4,0,7);ctx.fill();});
+    legend(ctx,[["煞車距離（近似 ∝ v²）","#ffb020"]]);}
+  drawRun(run,1);
+  window.__run=run;
+}
+function drawRun(run,frac){
+  var ctx=ctxOf("chartRun");if(!ctx||!run)return;
+  var tmax=Math.max(run.time,1),vmax=Math.max(state.targetKmh,run.finalKmh)*1.1;
+  var ax=axes(ctx,1040,360,tmax,vmax,"時間 (s)","速度 (km/h)");
+  var n=Math.max(2,Math.floor(run.points.length*frac));
+  line(ctx,run.points.slice(0,n).map(function(p){return [p[0],p[1]];}),ax,"#4ade80");
+  legend(ctx,[["加速曲線 v(t)","#4ade80"]]);
+}
+document.getElementById("presets").addEventListener("click",function(e){
+  var name=e.target&&e.target.getAttribute&&e.target.getAttribute("data-preset");
+  if(name&&PRESETS[name]){state=merge(PRESETS[name]);render();}});
+document.getElementById("playBtn").addEventListener("click",function(){
+  if(animId)cancelAnimationFrame(animId);
+  var t0=null;
+  function step(ts){if(!t0)t0=ts;var f=Math.min(1,(ts-t0)/2600);
+    drawRun(window.__run,f);if(f<1)animId=requestAnimationFrame(step);}
+  animId=requestAnimationFrame(step);});
+render();
+</script>
+</body>
+</html>
